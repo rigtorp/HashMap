@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <memory>
 #include <ranges>
 #include <string>
 #include <type_traits>
@@ -629,6 +630,109 @@ int main(int argc, char *argv[]) {
     cm.emplace(CustomKey{1}, 10);
     cm.clear();
     EXPECT(cm.empty());
+  }
+
+  // Move-only mapped type (std::unique_ptr) and non-default-constructible key
+  {
+    struct NonDefaultKey {
+      int id;
+      explicit NonDefaultKey(int v) : id(v) {}
+      bool operator==(const NonDefaultKey &other) const = default;
+    };
+    struct CollidingHash {
+      size_t operator()(const NonDefaultKey &) const { return 1; }
+    };
+
+    int alive = 0;
+    struct TrackedDeleter {
+      int *alive = nullptr;
+      void operator()(int *p) const {
+        if (p && alive) {
+          --(*alive);
+        }
+        delete p;
+      }
+    };
+    using Ptr = std::unique_ptr<int, TrackedDeleter>;
+    auto make_ptr = [&](int v) {
+      ++alive;
+      return Ptr(new int(v), TrackedDeleter{&alive});
+    };
+
+    {
+      HashMap<NonDefaultKey, Ptr, CollidingHash> hm(2, NonDefaultKey{0});
+      EXPECT(hm.empty());
+
+      // emplace, insert(value_type&&), operator[]
+      auto [it1, inserted1] = hm.emplace(NonDefaultKey{1}, make_ptr(10));
+      EXPECT(inserted1);
+      EXPECT(*it1->second == 10);
+      EXPECT(alive == 1);
+
+      // Duplicate key does not overwrite existing value
+      auto dup = make_ptr(99);
+      auto [it_dup, inserted_dup] =
+          hm.emplace(NonDefaultKey{1}, std::move(dup));
+      EXPECT(!inserted_dup);
+      EXPECT(*it_dup->second == 10);
+      EXPECT(dup != nullptr);
+      dup.reset();
+      EXPECT(alive == 1);
+
+      auto [it2, inserted2] = hm.insert({NonDefaultKey{2}, make_ptr(20)});
+      EXPECT(inserted2);
+      EXPECT(*it2->second == 20);
+      EXPECT(alive == 2);
+
+      hm[NonDefaultKey{3}] = make_ptr(30);
+      EXPECT(*hm.at(NonDefaultKey{3}) == 30);
+      EXPECT(alive == 3);
+
+      // Force rehash / growth with move-only values
+      for (int i = 4; i <= 10; ++i) {
+        hm.emplace(NonDefaultKey{i}, make_ptr(i * 10));
+      }
+      EXPECT(hm.size() == 10);
+      EXPECT(alive == 10);
+      hm.rehash(64);
+      EXPECT(hm.bucket_count() == 64);
+      EXPECT(hm.size() == 10);
+      EXPECT(alive == 10);
+      for (int i = 1; i <= 10; ++i) {
+        EXPECT(*hm.at(NonDefaultKey{i}) == i * 10);
+      }
+
+      // Erase front of colliding probe chain (exercises backshift move)
+      EXPECT(hm.erase(NonDefaultKey{1}) == 1);
+      EXPECT(hm.size() == 9);
+      EXPECT(alive == 9);
+      EXPECT(hm.find(NonDefaultKey{1}) == hm.end());
+      for (int i = 2; i <= 10; ++i) {
+        EXPECT(*hm.at(NonDefaultKey{i}) == i * 10);
+      }
+
+      // Erase tail of colliding probe chain (exercises reset without backshift)
+      EXPECT(hm.erase(NonDefaultKey{10}) == 1);
+      EXPECT(hm.size() == 8);
+      EXPECT(alive == 8);
+
+      // Move-construct and move-assign map
+      HashMap<NonDefaultKey, Ptr, CollidingHash> hm2(std::move(hm));
+      EXPECT(hm2.size() == 8);
+      EXPECT(alive == 8);
+      EXPECT(*hm2.at(NonDefaultKey{5}) == 50);
+
+      HashMap<NonDefaultKey, Ptr, CollidingHash> hm3(4, NonDefaultKey{0});
+      hm3 = std::move(hm2);
+      EXPECT(hm3.size() == 8);
+      EXPECT(alive == 8);
+
+      // clear() releases owned resources immediately
+      hm3.clear();
+      EXPECT(hm3.empty());
+      EXPECT(alive == 0);
+    }
+    EXPECT(alive == 0);
   }
 
   if (!ok) {
