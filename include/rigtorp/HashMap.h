@@ -30,6 +30,7 @@ Disadvantages:
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -136,9 +137,14 @@ public:
 public:
   HashMap(size_type bucket_count, key_type empty_key,
           const allocator_type &alloc = allocator_type())
-      : empty_key_(empty_key), buckets_(alloc) {
+      : empty_key_(std::move(empty_key)), buckets_(alloc) {
     size_t pow2 = std::bit_ceil(std::max<size_t>(bucket_count, 2));
-    buckets_.resize(pow2, std::make_pair(empty_key_, T()));
+    buckets_.reserve(pow2);
+    for (size_t i = 0; i < pow2; ++i) {
+      buckets_.emplace_back(std::piecewise_construct,
+                            std::forward_as_tuple(empty_key_),
+                            std::forward_as_tuple());
+    }
   }
 
   HashMap(const HashMap &other, size_type bucket_count)
@@ -177,6 +183,9 @@ public:
     for (auto &b : buckets_) {
       if (!key_equal()(b.first, empty_key_)) {
         b.first = empty_key_;
+        if constexpr (!std::is_trivially_destructible_v<mapped_type>) {
+          b.second = mapped_type();
+        }
       }
     }
     size_ = 0;
@@ -252,7 +261,10 @@ public:
   // Hash policy
   void rehash(size_type count) {
     count = std::max(count, size() * 2);
-    HashMap other(*this, count);
+    HashMap other(count, empty_key_, get_allocator());
+    for (auto it = begin(); it != end(); ++it) {
+      other.emplace(std::move(it->first), std::move(it->second));
+    }
     swap(other);
   }
 
@@ -291,13 +303,16 @@ private:
     for (size_t idx = probe_next(bucket);; idx = probe_next(idx)) {
       if (key_equal()(buckets_[idx].first, empty_key_)) {
         buckets_[bucket].first = empty_key_;
+        if constexpr (!std::is_trivially_destructible_v<mapped_type>) {
+          buckets_[bucket].second = mapped_type();
+        }
         size_--;
         return;
       }
       size_t ideal = key_to_idx(buckets_[idx].first);
       if (diff(bucket, ideal) < diff(idx, ideal)) {
         // swap, bucket is closer to ideal than idx
-        buckets_[bucket] = buckets_[idx];
+        buckets_[bucket] = std::move(buckets_[idx]);
         bucket = idx;
       }
     }

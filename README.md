@@ -24,10 +24,13 @@ the hash table with [tombestones][3].
 main differences are:
 
 - A key value to represent the empty key is required.
-- `Key` and `T` needs to be default constructible.
+- `Key` must be copyable (construction and assignment), and does not need to be
+  default constructible. `T` must be default constructible and movable
+  (move-only types such as `std::unique_ptr` are supported).
 - Iterators are invalidated on all modifying operations.
 - Performing operations with the empty key throws `std::invalid_argument`.
-- Destructors are not called on `erase`.
+- Non-trivial `T` values are reset to `T()` on `erase` and `clear`; keys are
+  overwritten with `empty_key` rather than destroyed until the map is destroyed.
 - Extensions for lookups using related key types.
 
 Member functions:

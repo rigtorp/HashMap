@@ -29,6 +29,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     target_link_libraries(${target} PRIVATE HashMap::HashMap)
     set_target_properties(${target} PROPERTIES
       CXX_EXTENSIONS OFF
+      CXX_SCAN_FOR_MODULES OFF
       COMPILE_WARNING_AS_ERROR ON
     )
     target_compile_options(${target} PRIVATE
